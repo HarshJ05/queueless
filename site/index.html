@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>QueueLess: lunch-rush analytics</title>
+<script src="chart.umd.min.js"></script>
+<style>
+  :root { --bg:#f7f5f0; --card:#fff; --ink:#1d1d1b; --muted:#6b6760; --line:#e4dfd5; --accent:#c2410c; --accent2:#0f766e; --warn:#b91c1c; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.55 "Segoe UI", Inter, system-ui, sans-serif; }
+  .wrap { max-width:1060px; margin:0 auto; padding:28px 20px 60px; }
+  h1 { font-size:30px; margin:0; } h1 span { color:var(--accent); }
+  .lede { color:var(--muted); max-width:760px; margin:6px 0 18px; }
+  h2 { font-size:19px; margin:34px 0 4px; }
+  .sub { color:var(--muted); margin:0 0 12px; font-size:14px; }
+  .kpis { display:grid; grid-template-columns:repeat(4,1fr); gap:12px; }
+  .kpi { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px 16px; }
+  .kpi b { display:block; font-size:26px; color:var(--accent); }
+  .kpi span { color:var(--muted); font-size:13px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px 18px; margin-top:10px; }
+  .grid2 { display:grid; grid-template-columns:1fr 1fr; gap:12px; }
+  table { width:100%; border-collapse:collapse; font-size:14px; }
+  th, td { padding:6px 8px; border-bottom:1px solid var(--line); text-align:right; }
+  th:first-child, td:first-child { text-align:left; }
+  th { color:var(--muted); font-weight:500; font-size:12.5px; }
+  tr.hl td { background:#fff3e8; font-weight:600; }
+  .slider { display:flex; align-items:center; gap:14px; margin:6px 0 10px; }
+  input[type=range] { flex:1; accent-color:var(--accent); }
+  .big { font-size:22px; font-weight:700; }
+  .note { font-size:13px; color:var(--muted); }
+  .rec { border-left:4px solid var(--accent2); }
+  a { color:var(--accent2); }
+  canvas { max-height:320px; }
+  @media (max-width:760px) { .kpis, .grid2 { grid-template-columns:1fr 1fr; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="note">Product analytics case study · by Harsh Jindal · <a href="https://github.com/HarshJ05/queueless">GitHub</a></div>
+  <h1>Queue<span>Less</span>: fixing the lunch rush</h1>
+  <p class="lede">At lunchtime everyone hits the counter at once: long queues, sold-out favourites, and food that gets thrown away later.
+    This study uses a real bakery's till records to measure the rush, forecast how much to make, and test whether pre-ordering would shorten the queue.</p>
+  <div class="kpis" id="kpis"></div>
+
+  <h2>1. When is the rush?</h2>
+  <p class="sub">Average orders per 15-minute slot, by weekday (open days only). The dashed line is the 20 busiest days.</p>
+  <div class="card"><canvas id="profile"></canvas></div>
+
+  <div class="grid2">
+    <div>
+      <h2>2. How close is the counter to its limit?</h2>
+      <p class="sub">Share of one counter's time needed in each slot, averaged over the busiest days. Near 100%, customers who arrive close together have to queue.</p>
+      <div class="card"><canvas id="util"></canvas></div>
+    </div>
+    <div>
+      <h2>3. What do people buy in the rush?</h2>
+      <p class="sub">Share of each item's units sold 11:00–13:00. "Index" above 1 means a lunch item.</p>
+      <div class="card"><table id="items"></table></div>
+    </div>
+  </div>
+
+  <h2>4. How much should the kitchen make tomorrow?</h2>
+  <p class="sub" id="fc-sub"></p>
+  <div class="card"><table id="fc"></table>
+    <p class="note">WAPE = total forecast error ÷ total units sold. "Over" = units made but not sold (waste). "Short" = units customers wanted but were not there (lost sales).
+      Each day is forecast using only earlier days. The method was chosen on Jul–Dec 2021 and the numbers here are on Jan–Sep 2022, which it never saw.</p>
+  </div>
+
+  <h2>5. Would pre-ordering shorten the queue?</h2>
+  <p class="sub">The 20 busiest days replayed through one counter, 11:00–13:00. Move the slider to send a share of customers to app pre-orders.</p>
+  <div class="card">
+    <div class="slider"><span>Pre-orders</span><input type="range" id="share" min="0" max="5" step="1" value="2"><span class="big" id="share-out"></span></div>
+    <div class="grid2">
+      <div><div class="note">Average wait</div><div class="big" id="mean-out"></div></div>
+      <div><div class="note">9 in 10 customers wait less than</div><div class="big" id="p90-out"></div></div>
+    </div>
+    <canvas id="queue" style="margin-top:12px"></canvas>
+    <p class="note" id="assump"></p>
+  </div>
+
+  <h2>6. What I would ship</h2>
+  <div class="card rec" id="recs"></div>
+
+  <p class="note" style="margin-top:30px">Data: "French Bakery Daily Sales" (Kaggle, Matthieu Gimbert): real till records of a bakery in France, Jan 2021 – Sep 2022.
+    A bakery counter is used as a stand-in for an office cafeteria counter: same pattern of a short, sharp rush. Full method and assumptions: <a href="https://github.com/HarshJ05/queueless/blob/main/GUIDE.md">GUIDE.md</a> · product spec: <a href="https://github.com/HarshJ05/queueless/blob/main/PRD.md">PRD.md</a>.</p>
+</div>
+
+<script>
+const fmtS = s => s < 60 ? `${Math.round(s)} s` : `${Math.floor(s / 60)} min ${String(Math.round(s % 60)).padStart(2, "0")} s`;
+fetch("data.json").then(r => r.json()).then(d => {
+  const s = d.summary, f = d.forecast, q = d.queue;
+  const b1 = q.busy_1_counter, b2 = q.busy_2_counters;
+  const at20 = b1.find(r => r.preorder_pct === 20), at0 = b1[0];
+  const cut20 = Math.round(100 * (1 - at20.mean_wait_s / at0.mean_wait_s));
+  document.getElementById("kpis").innerHTML = [
+    [`${s.peak_to_avg}×`, `orders in the peak slot (${s.peak_slot}) vs an average slot`],
+    [`${s.lunch_share_pct}%`, `of all orders arrive between 11:00 and 13:00`],
+    [`−${f.headline.short_cut_pct}%`, `fewer sold-out units with a better daily forecast`],
+    [`−${cut20}%`, `average rush wait on peak days if 20% of customers pre-order`],
+  ].map(([b, t]) => `<div class="kpi"><b>${b}</b><span>${t}</span></div>`).join("");
+
+  // 1. profile
+  const P = d.profile, colors = { Mon:"#94a3b8", Tue:"#a8a29e", Wed:"#cbd5e1", Thu:"#9ca3af", Fri:"#78716c", Sat:"#0f766e", Sun:"#c2410c" };
+  new Chart(document.getElementById("profile"), { type: "line",
+    data: { labels: P.slots, datasets: [
+      ...Object.entries(P.weekdays).map(([k, v]) => ({ label: k, data: v, borderColor: colors[k], borderWidth: k === "Sun" || k === "Sat" ? 2.5 : 1.5, pointRadius: 0, tension: .3 })),
+      { label: "20 busiest days", data: P.busy_days, borderColor: "#1d1d1b", borderDash: [6, 4], borderWidth: 2, pointRadius: 0, tension: .3 } ] },
+    options: { plugins: { legend: { position: "bottom" } }, scales: { y: { title: { display: true, text: "orders per 15 min" } }, x: { ticks: { maxTicksLimit: 14 } } } } });
+
+  // 2. utilisation
+  new Chart(document.getElementById("util"), { type: "bar",
+    data: { labels: P.slots, datasets: [{ label: "counter time needed", data: d.utilisation_busy.map(v => 100 * v),
+      backgroundColor: d.utilisation_busy.map(v => v >= 1 ? "#b91c1c" : v >= .8 ? "#c2410c" : "#d6cfc2") }] },
+    options: { plugins: { legend: { display: false } }, scales: { y: { title: { display: true, text: "% of one counter" } }, x: { ticks: { maxTicksLimit: 10 } } } } });
+
+  // 3. items
+  document.getElementById("items").innerHTML = "<tr><th>Item</th><th>Units</th><th>Lunch share</th><th>Index</th></tr>" +
+    d.lunch_items.slice(0, 10).map(r => `<tr${r.index >= 1.4 ? ' class="hl"' : ""}><td>${r.article.toLowerCase()}</td><td>${Math.round(r.units).toLocaleString()}</td><td>${r.lunch_share_pct}%</td><td>${r.index}</td></tr>`).join("");
+
+  // 4. forecast
+  const names = { yesterday: "Same as yesterday", last_week: "Same as last week (baseline)", avg4: "Average of last 4 same weekdays",
+    median4: "Median of last 4 same weekdays", avg4_trend: "Average of last 4 + recent trend", median4_trend: "Median of last 4 + recent trend" };
+  document.getElementById("fc-sub").textContent = `Next-day units for the ${f.items.length} best-selling items. Chosen method: "${names[f.chosen]}".`;
+  document.getElementById("fc").innerHTML = "<tr><th>Method</th><th>WAPE</th><th>Over (waste)</th><th>Short (lost sales)</th></tr>" +
+    f.test.map(r => `<tr${r.method === f.chosen ? ' class="hl"' : ""}><td>${names[r.method]}</td><td>${r.wape_pct}%</td><td>${r.over_pct}%</td><td>${r.short_pct}%</td></tr>`).join("");
+
+  // 5. queue
+  const shareIn = document.getElementById("share");
+  const show = () => { const r = b1[+shareIn.value];
+    document.getElementById("share-out").textContent = `${r.preorder_pct}%`;
+    document.getElementById("mean-out").textContent = fmtS(r.mean_wait_s);
+    document.getElementById("p90-out").textContent = fmtS(r.p90_wait_s); };
+  shareIn.oninput = show; show();
+  new Chart(document.getElementById("queue"), { type: "line",
+    data: { labels: b1.map(r => r.preorder_pct + "%"), datasets: [
+      { label: "1 counter: average wait", data: b1.map(r => r.mean_wait_s), borderColor: "#c2410c", tension: .3 },
+      { label: "1 counter: 90th percentile", data: b1.map(r => r.p90_wait_s), borderColor: "#c2410c", borderDash: [5, 4], tension: .3 },
+      { label: "2 counters: average wait", data: b2.map(r => r.mean_wait_s), borderColor: "#0f766e", tension: .3 } ] },
+    options: { plugins: { legend: { position: "bottom" } }, scales: { y: { title: { display: true, text: "seconds" } }, x: { title: { display: true, text: "share of customers who pre-order" } } } } });
+  const a = q.assumptions;
+  document.getElementById("assump").textContent = `Assumptions: a walk-in order takes ${a.base_s} s at the counter plus ${a.per_extra_line_s} s per extra item (average ${a.mean_walkin_service_s} s); a pre-order pickup takes ${a.pickup_s} s; customers arrive at the minute they paid. The result is sensitive to service time: see GUIDE.md.`;
+
+  // 6. recommendations
+  const t1 = q.typical_1_counter;
+  document.getElementById("recs").innerHTML = `<ol>
+    <li><b>Launch pre-order pickup slots for 11:00–13:00.</b> On peak days, ${at20.preorder_pct}% pre-orders bring the average wait from ${fmtS(at0.mean_wait_s)} to ${fmtS(at20.mean_wait_s)} with the same staff. On a normal day the wait is already short (${fmtS(t1[0].mean_wait_s)}), so the feature matters most on peak days.</li>
+    <li><b>Open a second counter only on predicted peak days.</b> Two counters remove the queue almost completely (${fmtS(b2[0].mean_wait_s)} average), but most days don't need it.</li>
+    <li><b>Plan production with the "${names[f.chosen].toLowerCase()}" forecast.</b> It cut lost sales by ${f.headline.short_cut_pct}% compared with copying last week, with no more waste.</li>
+    <li><b>Put lunch items first in the pre-order menu</b> (sandwich combos, tartelettes): most of their sales happen in the rush, so pre-orders can be packed before 11:00.</li>
+    <li><b>Measure it with an A/B test</b> (see PRD): primary metric = average rush wait; guardrails = orders per day, cancellations, waste.</li></ol>`;
+});
+</script>
+</body>
+</html>
